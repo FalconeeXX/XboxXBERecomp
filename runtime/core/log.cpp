@@ -10,6 +10,12 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -91,7 +97,7 @@ static void StartWriter() {
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(g_mutex);
-                g_cv.wait_for(lock, std::chrono::milliseconds(250), [] { return g_urgent; });
+                g_cv.wait_for(lock, std::chrono::milliseconds(25), [] { return g_urgent; });
                 g_urgent = false;
             }
             WriteOut();
@@ -100,23 +106,39 @@ static void StartWriter() {
 }
 
 void Write(Level lv, const char* fmt, ...) {
-    if (!kVerbose && lv < Level::Error) return;
+    if (!kVerbose && lv < Level::Warn) return;
     char msg[4096];
     va_list ap;
     va_start(ap, fmt);
     std::vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
-    double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
-    static const char* names[] = {"debug", "info", "warn", "error", "info"};
-    auto tid = std::hash<std::thread::id>()(std::this_thread::get_id()) & 0xFFFF;
-    char line[4300];
-    int n = kVerbose ? std::snprintf(line, sizeof(line), "[%9.3f] [%s] [t%04zx] %s\n", t, names[int(lv)], size_t(tid), msg)
-                     : std::snprintf(line, sizeof(line), "[%9.3f] %s%s\n", t, lv == Level::Error ? "error: " : "", msg);
+
+    auto now_steady = std::chrono::steady_clock::now();
+    double elapsed_ms = std::chrono::duration<double, std::milli>(now_steady - g_start).count();
+    static const char* tags[] = {"DBG", "INF", "WRN", "ERR", "EVT"};
+#ifdef _WIN32
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    unsigned long tid = GetCurrentThreadId();
+    char ts[48];
+    std::snprintf(ts, sizeof(ts), "%04u-%02u-%02u %02u:%02u:%02u.%03u",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+#else
+    auto now_sys = std::chrono::system_clock::now();
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_sys.time_since_epoch()) % 1000;
+    std::time_t tt = std::chrono::system_clock::to_time_t(now_sys);
+    std::tm tm_val{};
+    localtime_r(&tt, &tm_val);
+    unsigned long tid = static_cast<unsigned long>(std::hash<std::thread::id>()(std::this_thread::get_id()) & 0xFFFF);
+    char ts[48];
+    std::snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d.%03lld",
+                  tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
+                  tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec, static_cast<long long>(ms.count()));
+#endif
+    char line[4352];
+    int n = std::snprintf(line, sizeof(line), "[%s] [+%010.3fms] [T:%05lu] [%s] %s\n",
+                          ts, elapsed_ms, tid, tags[int(lv)], msg);
     n = std::min(n, int(sizeof(line)) - 1);
-    // the line is only queued: the writer thread puts it in the file (and stderr) within 250 ms, warnings and errors
-    // at once. A write to the disk, or to the network when the game runs from a share, never holds up the caller (a
-    // render thread waiting 400 ms on one flush was a hitch on Harry's PC)
-    // XBE_LOG_SYNC=1 (to find a silent exit): every line written at once, as the process may go before the writer
     static const bool sync = [] {
         const char* e = std::getenv("XBE_LOG_SYNC");
         return e && *e == '1';
@@ -125,10 +147,10 @@ void Write(Level lv, const char* fmt, ...) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (!sync) StartWriter();
         g_pending.append(line, size_t(n));
-        if (lv == Level::Warn || lv == Level::Error) g_urgent = true;
+        if (lv >= Level::Warn) g_urgent = true;
     }
     if (sync) return WriteOut();
-    if (lv == Level::Warn || lv == Level::Error) g_cv.notify_one();
+    if (lv >= Level::Warn) g_cv.notify_one();
 }
 
 // what is queued, into the file and stderr now (exit, crash, relaunch)

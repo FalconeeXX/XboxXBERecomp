@@ -47,6 +47,10 @@ struct Settings {
     // deflection comes sooner). 0 and 100 leave the stick as it reads
     uint32_t stick_deadzone[2] = {0, 0};
     uint32_t stick_sensitivity[2] = {100, 100};
+    // Player 2 (port 1) independent controller sticks & button map
+    uint32_t p2_stick_deadzone[2] = {0, 0};
+    uint32_t p2_stick_sensitivity[2] = {100, 100};
+    std::vector<uint8_t> p2_pad_map;  // empty: identity mapping
     uint32_t monitor = 0;            // 0 the primary display, n the nth display Windows lists
     bool pause_unfocused = false;    // the game stands still, silent, while its window is not in front
     bool show_fps = false;           // frames a second in a corner
@@ -170,6 +174,7 @@ struct Option {  // a setting in the settings file, flag or value
     const char* label = nullptr;  // the settings window's name for it, else the key
     const char* help = nullptr;   // a line under it in the settings window
     const char* const* choices = nullptr;  // a value's names, ended by nullptr: a dropdown in the settings window
+    void (*action)() = nullptr;   // optional one-shot action button in the settings window (not serialized)
 };
 struct GameInfo {
     const wchar_t* title;        // window and splash

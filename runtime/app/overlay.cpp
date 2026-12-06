@@ -495,28 +495,125 @@ void Language(Settings& s) {
     }
 }
 
-void GameOptions() {
-    Language(Get());
-    if (kGame.options.empty()) {
-        Note("No options for this game.");
-        return;
-    }
+bool IsCoopOption(const char* key) {
+    return key && std::strncmp(key, "coop_", 5) == 0;
+}
+
+bool CoopActive() {
     for (const Option& o : kGame.options) {
-        const char* name = o.label ? o.label : o.key;
-        if (o.flag) {
-            if (RowCheck(name, o.flag, o.help)) Save();
-        } else if (o.value) {
-            if (o.choices) {
-                int n = 0, v = int(*o.value);
-                while (o.choices[n]) n++;
-                if (RowChoice(name, &v, o.choices, n, o.help)) {
-                    *o.value = uint32_t(v);
-                    Save();
-                }
-            } else if (RowNumber(name, o.value, o.help)) {
+        if (o.key && std::strcmp(o.key, "coop_campaign") == 0 && o.flag) return *o.flag;
+    }
+    return false;
+}
+
+void DrawOptionRow(const Option& o) {
+    const char* name = o.label ? o.label : o.key;
+    if (o.flag) {
+        if (RowCheck(name, o.flag, o.help)) Save();
+    } else if (o.value) {
+        if (o.choices) {
+            int n = 0, v = int(*o.value);
+            while (o.choices[n]) n++;
+            if (v < 0 || v >= n) v = 0;
+            if (RowChoice(name, &v, o.choices, n, o.help)) {
+                *o.value = uint32_t(v);
                 Save();
             }
+        } else if (RowNumber(name, o.value, o.help)) {
+            Save();
         }
+    } else if (o.action) {
+        if (ImGui::Button(name, ImVec2(260, 0))) o.action();
+        if (o.help) Note(o.help);
+    }
+}
+
+void GameOptions() {
+    Language(Get());
+    bool any = false;
+    for (const Option& o : kGame.options) {
+        if (IsCoopOption(o.key)) continue;
+        any = true;
+        DrawOptionRow(o);
+    }
+    if (!any) Note("No options for this game.");
+}
+
+bool CoopP2FirstPad() {
+    for (const Option& o : kGame.options) {
+        if (o.key && std::strcmp(o.key, "coop_p2_first_pad") == 0 && o.flag) return *o.flag;
+    }
+    return true;
+}
+
+void DrawPadConfig(const char* id_prefix, const char* title, uint32_t dz[2], uint32_t sens[2], std::vector<uint8_t>& pmap) {
+    if (pmap.size() != size_t(input::kControls)) return;
+    ImGui::PushID(id_prefix);
+    Section(title);
+    if (RowButton("Default controller")) {
+        for (int c = 0; c < input::kControls; c++) pmap[c] = uint8_t(c);
+        dz[0] = dz[1] = 0;
+        sens[0] = sens[1] = 100;
+        Save();
+    }
+    for (int i = 0; i < 2; i++) {
+        int d = int(dz[i]), sn = int(sens[i]);
+        if (RowSlider(i ? "Right stick dead zone" : "Left stick dead zone", &d, 0, 50, 1, "%",
+                      "How far the stick moves before it counts, on top of the game's own dead zone."))
+            dz[i] = uint32_t(d), Save();
+        if (RowSlider(i ? "Right stick sensitivity" : "Left stick sensitivity", &sn, 25, 300, 5, "%",
+                      "Aim / move stick sensitivity (also scales guided missile turn rate)."))
+            sens[i] = uint32_t(sn), Save();
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(ImGui::GetStyle().FramePadding.x, ImGui::GetStyle().CellPadding.y));
+    bool table = ImGui::BeginTable("pad_remap", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX);
+    ImGui::PopStyleVar();
+    if (table) {
+        float pad = ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().CellPadding.x * 2;
+        ImGui::TableSetupColumn("Console input", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Right stick right").x + pad);
+        ImGui::TableSetupColumn("Controller input", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+        ImGui::TableHeadersRow();
+        ImGui::PopItemFlag();
+        for (int c = 0; c < input::kControls; c++) {
+            ImGui::PushID(c);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(input::ControlLabel(c));
+            ImGui::TableNextColumn();
+            int from = pmap[c];
+            if (ImGui::Button((std::string(input::ControlLabel(from)) + "###input").c_str(), ImVec2(-1, 0))) ImGui::OpenPopup("##pad");
+            if (ImGui::IsItemFocused()) SetHelp("The button on this player's controller that presses this console input.");
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, ImGui::GetFontSize() * 18));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImGui::GetStyle().FramePadding);
+            bool list = ImGui::BeginPopup("##pad");
+            ImGui::PopStyleVar();
+            if (list) {
+                for (int p = 0; p < input::kControls; p++)
+                    if (ListItem(input::ControlLabel(p), p == from)) {
+                        pmap[c] = uint8_t(p);
+                        Save();
+                    }
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::PopID();
+}
+
+void CoopOptions(Settings& s) {
+    Note("Campaign Co-op 2P settings (visible while Co-op 2P is enabled in the Main Menu).");
+    for (const Option& o : kGame.options) {
+        if (!IsCoopOption(o.key) || std::strcmp(o.key, "coop_campaign") == 0) continue;
+        DrawOptionRow(o);
+    }
+    if (CoopP2FirstPad()) {
+        DrawPadConfig("coop_p2_inline", "Player 2 Controller", s.p2_stick_deadzone, s.p2_stick_sensitivity, s.p2_pad_map);
+    } else {
+        Note("Both players can use controllers: configure them separately in 'Co-op P1 Pad' and 'Co-op P2 Pad'.");
     }
 }
 
@@ -938,15 +1035,27 @@ struct Page {
     void (*draw)(Settings&);
 };
 const std::vector<Page>& Pages() {
-    static const std::vector<Page> pages = [] {
-        std::vector<Page> p = {{"Display", Display}, {"Graphics", Graphics}, {"Game", [](Settings&) { GameOptions(); }}};
-        if (!kGame.achievements.empty()) p.push_back({"Achievements", [](Settings&) { Achievements(); }});
-        p.push_back({"General", General});
-        p.push_back({"Wheel", Wheel});
-        p.push_back({"Controls", Controls});
-        p.push_back({"Quit", [](Settings&) { QuitPage(); }});
-        return p;
-    }();
+    static std::vector<Page> pages;
+    pages.clear();
+    pages.push_back({"Display", Display});
+    pages.push_back({"Graphics", Graphics});
+    pages.push_back({"Game", [](Settings&) { GameOptions(); }});
+    if (CoopActive()) {
+        pages.push_back({"Co-op", CoopOptions});
+        if (!CoopP2FirstPad()) {
+            pages.push_back({"Co-op P1 Pad", [](Settings& s) {
+                DrawPadConfig("coop_p1_tab", "Player 1 Controller (Port 1)", s.stick_deadzone, s.stick_sensitivity, s.pad_map);
+            }});
+            pages.push_back({"Co-op P2 Pad", [](Settings& s) {
+                DrawPadConfig("coop_p2_tab", "Player 2 Controller (Port 2)", s.p2_stick_deadzone, s.p2_stick_sensitivity, s.p2_pad_map);
+            }});
+        }
+    }
+    if (!kGame.achievements.empty()) pages.push_back({"Achievements", [](Settings&) { Achievements(); }});
+    pages.push_back({"General", General});
+    pages.push_back({"Wheel", Wheel});
+    pages.push_back({"Controls", Controls});
+    pages.push_back({"Quit", [](Settings&) { QuitPage(); }});
     return pages;
 }
 
@@ -979,6 +1088,7 @@ void DrawOverlay() {
     ImGuiContext& g = *ImGui::GetCurrentContext();
     const std::vector<Page>& pages = Pages();
     static int page = 0;
+    if (page >= int(pages.size())) page = 0;
 
     bool waiting = g_bind_control >= 0 || g_detect.kind != WheelDetect::None;
     bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);

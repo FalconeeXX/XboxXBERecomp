@@ -30,6 +30,8 @@ void Init();  // window thread, before boot; the game code window starts it earl
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
 // the controller on that port, then GameInfo::pad
 Pad Poll(int port);
+// shift physical SDL gamepads by offset ports (e.g. 1 so port 0 is KB+M only and pad 0 drives port 1)
+void SetPadOffset(int offset);
 // raw mouse movement, from the window thread (WM_INPUT): read into controller 1's right stick (Settings::mouse_look)
 void MouseMoved(int dx, int dy);
 // the mouse plays the right stick now: mouse look on, the game window in front, the settings window shut

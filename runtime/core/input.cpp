@@ -262,6 +262,9 @@ int ControlByName(const char* name) {
 }
 
 uint32_t HeldControls() { return g_held[0] | g_held[1] | g_held[2] | g_held[3]; }
+static std::atomic<int> g_pad_offset{0};
+void SetPadOffset(int offset) { g_pad_offset = offset; }
+
 void SwallowHeld() {
     for (int i = 0; i < 4; i++) g_swallow[i] = g_held[i].load();
 }
@@ -273,22 +276,27 @@ Pad Poll(int port) {
     {
         std::lock_guard lock(g_lock);
         UpdatePads();
-        if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {
+        int pad_idx = port - g_pad_offset.load();
+        if (SDL_Gamepad* pad = (pad_idx >= 0 && pad_idx < 4) ? g_pads[pad_idx] : nullptr) {
             p.connected = true;
             ReadPad(pad, in);
         }
     }
     // the controller's sticks by the settings, before the remap (the keyboard and the wheel are added after)
+    const bool use_p2 = (port == 1);
+    const uint32_t* stick_dz = use_p2 ? s.p2_stick_deadzone : s.stick_deadzone;
+    const uint32_t* stick_sens = use_p2 ? s.p2_stick_sensitivity : s.stick_sensitivity;
+    const auto& pmap = (use_p2 && s.p2_pad_map.size() == size_t(kControls)) ? s.p2_pad_map : s.pad_map;
     for (int i = 0; i < 2; i++) {
-        if (s.stick_deadzone[i] == 0 && s.stick_sensitivity[i] == 100) continue;
+        if (stick_dz[i] == 0 && stick_sens[i] == 100) continue;
         float* v = in + (i ? kRSLeft : kLSLeft);  // left, right, up, down
         float x = v[1] - v[0], y = v[3] - v[2];
-        TuneStick(x, y, s.stick_deadzone[i], s.stick_sensitivity[i], app::kGame.stick_deadzone);
+        TuneStick(x, y, stick_dz[i], stick_sens[i], app::kGame.stick_deadzone);
         v[0] = std::max(-x, 0.0f), v[1] = std::max(x, 0.0f), v[2] = std::max(-y, 0.0f), v[3] = std::max(y, 0.0f);
     }
     // remapped: each console input reads the physical input the settings name for it
     for (int c = 0; c < kControls; c++) {
-        int from = c < int(s.pad_map.size()) && s.pad_map[c] < kControls ? s.pad_map[c] : c;
+        int from = c < int(pmap.size()) && pmap[c] < kControls ? pmap[c] : c;
         out[c] = in[from];
     }
     // a steering wheel plays as controller 1 too, by its own button map (the settings window's Wheel tab)
@@ -380,7 +388,8 @@ void Rumble(int port, uint16_t left, uint16_t right) {
     if (app::kGame.rumble) app::kGame.rumble(port, left, right);
     if (port == 0) g_rumble[0] = left, g_rumble[1] = right;
     std::lock_guard lock(g_lock);
-    if (port >= 0 && port < 4 && g_pads[port]) SDL_RumbleGamepad(g_pads[port], left, right, 0);
+    int pad_idx = port - g_pad_offset.load();
+    if (pad_idx >= 0 && pad_idx < 4 && g_pads[pad_idx]) SDL_RumbleGamepad(g_pads[pad_idx], left, right, 0);
 }
 
 }  // namespace input

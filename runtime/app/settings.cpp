@@ -172,12 +172,14 @@ Settings& Get() {
         Settings d;
         d.keys.resize(input::kControls);
         d.pad_map.resize(input::kControls);
+        d.p2_pad_map.resize(input::kControls);
         d.wheel_buttons.resize(input::kControls);
         d.wheel_gears.resize(kGears);
         for (int c = 0; c < input::kControls; c++) {
             d.keys[c] = DefaultKeys(c);
             d.wheel_buttons[c].button = DefaultWheelButton(c);
             d.pad_map[c] = uint8_t(c);
+            d.p2_pad_map[c] = uint8_t(c);
         }
         return d;
     }();
@@ -213,6 +215,8 @@ void Load() {
         const std::string side = i ? "right_stick_" : "left_stick_";
         s.stick_deadzone[i] = std::min<uint32_t>(t[side + "deadzone"].value_or(s.stick_deadzone[i]), 50);
         s.stick_sensitivity[i] = std::clamp<uint32_t>(t[side + "sensitivity"].value_or(s.stick_sensitivity[i]), 25, 300);
+        s.p2_stick_deadzone[i] = std::min<uint32_t>(t["p2_" + side + "deadzone"].value_or(s.p2_stick_deadzone[i]), 50);
+        s.p2_stick_sensitivity[i] = std::clamp<uint32_t>(t["p2_" + side + "sensitivity"].value_or(s.p2_stick_sensitivity[i]), 25, 300);
     }
     s.monitor = t["monitor"].value_or(s.monitor);
     s.pause_unfocused = t["pause_unfocused"].value_or(s.pause_unfocused);
@@ -292,9 +296,16 @@ void Load() {
             if (c >= 0 && from >= 0) s.pad_map[c] = uint8_t(from);
         }
     }
+    if (const toml::table* pad2 = t["p2_gamepad"].as_table()) {
+        for (auto& [name, v] : *pad2) {
+            int c = input::ControlByName(std::string(name.str()).c_str());
+            int from = input::ControlByName(v.value_or(std::string()).c_str());
+            if (c >= 0 && from >= 0) s.p2_pad_map[c] = uint8_t(from);
+        }
+    }
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
-        else *o.value = t[o.key].value_or(*o.value);
+        else if (o.value) *o.value = t[o.key].value_or(*o.value);
     }
     if (kGame.load) kGame.load(&t);
 }
@@ -336,11 +347,12 @@ toml::table Table() {
                              std::pair{"wheel_brake", &s.wheel_brake}, std::pair{"wheel_clutch", &s.wheel_clutch}})
         t.insert(key, BindTable(*bind));
     // only what differs from the defaults
-    toml::table keys, pad;
+    toml::table keys, pad, pad2;
     for (int c = 0; c < input::kControls; c++) {
         if (c < int(s.keys.size()) && s.keys[c] != DefaultKeys(c))
             keys.insert(input::ControlName(c), toml::array{KeyToName(s.keys[c][0]), KeyToName(s.keys[c][1])});
         if (c < int(s.pad_map.size()) && s.pad_map[c] != c) pad.insert(input::ControlName(c), input::ControlName(s.pad_map[c]));
+        if (c < int(s.p2_pad_map.size()) && s.p2_pad_map[c] != c) pad2.insert(input::ControlName(c), input::ControlName(s.p2_pad_map[c]));
     }
     toml::table wheel_buttons, wheel_gears;
     for (int c = 0; c < input::kControls; c++)
@@ -357,13 +369,18 @@ toml::table Table() {
         t.insert("mouse_invert_y", s.mouse_invert_y);
     }
     if (!pad.empty()) t.insert("gamepad", pad);
+    if (!pad2.empty()) t.insert("p2_gamepad", pad2);
     t.insert("left_stick_deadzone", int64_t(s.stick_deadzone[0]));
     t.insert("right_stick_deadzone", int64_t(s.stick_deadzone[1]));
     t.insert("left_stick_sensitivity", int64_t(s.stick_sensitivity[0]));
     t.insert("right_stick_sensitivity", int64_t(s.stick_sensitivity[1]));
+    t.insert("p2_left_stick_deadzone", int64_t(s.p2_stick_deadzone[0]));
+    t.insert("p2_right_stick_deadzone", int64_t(s.p2_stick_deadzone[1]));
+    t.insert("p2_left_stick_sensitivity", int64_t(s.p2_stick_sensitivity[0]));
+    t.insert("p2_right_stick_sensitivity", int64_t(s.p2_stick_sensitivity[1]));
     for (const Option& o : kGame.options) {
         if (o.flag) t.insert(o.key, *o.flag);
-        else t.insert(o.key, int64_t(*o.value));
+        else if (o.value) t.insert(o.key, int64_t(*o.value));
     }
     if (kGame.save) kGame.save(&t);
     return t;

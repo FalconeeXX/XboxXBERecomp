@@ -464,11 +464,7 @@ private:
         }
         f.garbage.clear();
         // a finished frame's shrunk copies wait for the next of their size, a copy source as Shrink left them
-        for (auto& r : f.shrinks) {
-            D3D12_RESOURCE_DESC rd = r->GetDesc();
-            auto& pool = shrink_pool_[uint64_t(rd.Width) << 32 | rd.Height];
-            if (pool.size() < kShrinkPool) pool.push_back(std::move(r));
-        }
+        for (auto& r : f.shrinks) RecycleShrink(std::move(r));
         f.shrinks.clear();
     }
     // Shrink's new textures took about 0.5 ms each: a cube texture's upscaled faces, shrunk every frame, cost PGR2's
@@ -476,6 +472,7 @@ private:
     // GPU); the frame's are reused once the GPU is done with it
     static constexpr size_t kShrinkPool = 16;
     std::unordered_map<uint64_t, std::vector<ComPtr<ID3D12Resource>>> shrink_pool_;
+    void RecycleShrink(ComPtr<ID3D12Resource> resource);
     void SetFullViewport(uint32_t w, uint32_t h);
     void SetBlitTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h);
     void Blit(ID3D12Resource* src, DXGI_FORMAT fmt, const float uvrect[4], bool gamma, bool alpha, uint32_t taps = 1,
@@ -706,6 +703,8 @@ private:
     ComPtr<ID3D12Resource> Shrink(ID3D12Resource* src, D3D12_RESOURCE_STATES& st, DXGI_FORMAT fmt, uint32_t w,
                                   uint32_t h, const ShrinkOptions& o = {});
     bool ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
+    ComPtr<ID3D12Resource> small_readback_;
+    uint64_t small_readback_bytes_ = 0;
     void CapStep(const Surface& rt, const Surface& zs = {});
     // a resource CapSave shrinks to w x h and writes, in state *state, colour times mul
     struct CapImage {
@@ -5132,6 +5131,8 @@ void D3D12Backend::Sync(uint32_t data, uint32_t) {
     if (!src.res) return;
     std::vector<uint8_t> px;
     if (!ReadBack(src.res, t.gw, t.gh, px)) return;
+    // ReadBack has waited for this copy. The shrink target can serve the next lock.
+    if (src.down) RecycleShrink(std::move(src.down));
     // color targets are 32 bit linear in guest memory, the pitch rounds to 64 bytes
     uint32_t pitch = GuestPitch(t.gw);
     uint8_t* guest = static_cast<uint8_t*>(kernel::HostPtr(data));
@@ -5274,7 +5275,13 @@ void D3D12Backend::RecordLate(uint32_t data) {
     RecordLateCopy(l, slot, src);
 }
 
-// filters src into a new w x h target, left as a copy source
+void D3D12Backend::RecycleShrink(ComPtr<ID3D12Resource> resource) {
+    D3D12_RESOURCE_DESC desc = resource->GetDesc();
+    auto& pool = shrink_pool_[uint64_t(desc.Width) << 32 | desc.Height];
+    if (pool.size() < kShrinkPool) pool.push_back(std::move(resource));
+}
+
+// filters src into a w x h target, left as a copy source
 ComPtr<ID3D12Resource> D3D12Backend::Shrink(ID3D12Resource* src, D3D12_RESOURCE_STATES& st, DXGI_FORMAT fmt,
                                             uint32_t w, uint32_t h, const ShrinkOptions& o) {
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -5322,25 +5329,38 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     UINT64 row_size;
     UINT64 bytes;
     dev_->GetCopyableFootprints(&rd, 0, 1, 0, &fp, &rows, &row_size, &bytes);
-    ComPtr<ID3D12Resource> rb;
-    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
-    D3D12_RESOURCE_DESC bd = BufferDesc(bytes);
-    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                             IID_PPV_ARGS(&rb)))) {
-        return false;
+    constexpr uint64_t kSmallReadbackLimit = 256 * 1024;
+    const bool small = bytes <= kSmallReadbackLimit;
+    ComPtr<ID3D12Resource> temporary;
+    ID3D12Resource* rb;
+    // Flush waits for the copy, so consecutive synchronous read-backs can use the same buffer.
+    if (small && bytes <= small_readback_bytes_) {
+        rb = small_readback_.Get();
     } else {
-        Name(rb.Get(), "read-back, %llu bytes (present %llu)", (unsigned long long)bytes, (unsigned long long)presents_);
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+        D3D12_RESOURCE_DESC bd = BufferDesc(bytes);
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 nullptr, IID_PPV_ARGS(&temporary))))
+            return false;
+        rb = temporary.Get();
+        Name(rb, "read-back, %llu bytes (present %llu)", (unsigned long long)bytes, (unsigned long long)presents_);
+        if (small) {
+            small_readback_ = std::move(temporary);
+            small_readback_bytes_ = bytes;
+        }
     }
-    D3D12_TEXTURE_COPY_LOCATION dl{rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    D3D12_TEXTURE_COPY_LOCATION dl{rb, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
     dl.PlacedFootprint = fp;
     D3D12_TEXTURE_COPY_LOCATION sl{res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     CopyRegion(&dl, 0, 0, &sl, nullptr);
     Flush();
     uint8_t* p = nullptr;
-    rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    D3D12_RANGE read{0, SIZE_T(bytes)};
+    if (FAILED(rb->Map(0, &read, reinterpret_cast<void**>(&p)))) return false;
     out.resize(size_t(w) * h * 4);
     for (uint32_t y = 0; y < h; y++) std::memcpy(&out[size_t(y) * w * 4], p + size_t(y) * fp.Footprint.RowPitch, w * 4);
-    rb->Unmap(0, nullptr);
+    D3D12_RANGE written{0, 0};
+    rb->Unmap(0, &written);
     return true;
 }
 

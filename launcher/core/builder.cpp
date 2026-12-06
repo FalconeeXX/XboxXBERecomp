@@ -127,43 +127,60 @@ bool Builder::SetGame(const GameCheck& copy, std::string& error) {
     std::error_code ec;
     fs::create_directories(PlayDir(), ec);
     fs::path assets = PlayDir() / "assets";
-    // the last copy's link: a junction or an empty folder goes with remove; a folder holding the image we put there
-    // is emptied of images first. Never a recursive remove: a junction's target is the player's own files.
-    if (fs::exists(fs::symlink_status(assets, ec)) && !fs::remove(assets, ec)) {
-        for (const auto& e : fs::directory_iterator(assets, ec))
-            if (Lower(U8(e.path().extension())) == ".iso") fs::remove(e.path(), ec);
-        fs::remove(assets, ec);
-    }
-    if (fs::exists(fs::symlink_status(assets, ec))) {
-        error = "Cannot replace " + U8(assets) + ": remove it by hand and choose the game again.";
-        return false;
-    }
-    if (copy.iso) {
-        fs::create_directories(assets, ec);
-        fs::path to = assets / copy.path.filename();
-        if (!platform_.LinkFile(to, copy.path)) {
-            // another drive: a copy, with its progress
-            Log("copying " + U8(copy.path) + " to " + U8(to));
-            std::ifstream in(copy.path, std::ios::binary);
-            std::ofstream out(to, std::ios::binary);
-            uint64_t total = fs::file_size(copy.path, ec), done = 0;
-            std::vector<char> buf(8 << 20);
-            while (in && out) {
-                in.read(buf.data(), std::streamsize(buf.size()));
-                out.write(buf.data(), in.gcount());
-                done += uint64_t(in.gcount());
-                Say("Copying the disc image", Megabytes(done) + " of " + Megabytes(total), total ? double(done) / double(total) : -1);
-                if (cancel) break;
-            }
-            if (!out || done != total) {
-                out.close();
-                fs::remove(to, ec);
-                error = cancel ? "cancelled" : "Could not copy the disc image (is the drive full?)";
-                return false;
+    // If the player chose PlayDir/assets itself (or an .iso already inside it), keep it in place.
+    const bool same_folder = !copy.iso && fs::exists(assets, ec) && fs::equivalent(assets, copy.path, ec);
+    const bool iso_already_inside = copy.iso && fs::exists(assets, ec) &&
+                                    fs::equivalent(assets, copy.path.parent_path(), ec);
+    if (!same_folder && !iso_already_inside) {
+        // the last copy's link: a junction or an empty folder goes with remove; a folder holding the image we put there
+        // is emptied of images first. Never a recursive remove: a junction's target is the player's own files.
+        if (fs::exists(fs::symlink_status(assets, ec)) && !fs::remove(assets, ec)) {
+            for (const auto& e : fs::directory_iterator(assets, ec))
+                if (Lower(U8(e.path().extension())) == ".iso") fs::remove(e.path(), ec);
+            fs::remove(assets, ec);
+        }
+        // If a non-empty real folder still remains (e.g. previously extracted disc files), move it aside safely
+        // instead of blocking the user when they select a new ISO or folder.
+        if (fs::exists(fs::symlink_status(assets, ec))) {
+            fs::path backup = PlayDir() / "assets.previous";
+            for (int n = 1; fs::exists(fs::symlink_status(backup, ec)); ++n)
+                backup = PlayDir() / ("assets.previous-" + std::to_string(n));
+            fs::rename(assets, backup, ec);
+            if (!ec) {
+                Log("moved existing assets folder to " + U8(backup));
             }
         }
-    } else if (!platform_.LinkFolder(assets, copy.path, error)) {
-        return false;
+        if (fs::exists(fs::symlink_status(assets, ec))) {
+            error = "Cannot replace " + U8(assets) + ": remove it by hand and choose the game again.";
+            return false;
+        }
+        if (copy.iso) {
+            fs::create_directories(assets, ec);
+            fs::path to = assets / copy.path.filename();
+            if (!platform_.LinkFile(to, copy.path)) {
+                // another drive: a copy, with its progress
+                Log("copying " + U8(copy.path) + " to " + U8(to));
+                std::ifstream in(copy.path, std::ios::binary);
+                std::ofstream out(to, std::ios::binary);
+                uint64_t total = fs::file_size(copy.path, ec), done = 0;
+                std::vector<char> buf(8 << 20);
+                while (in && out) {
+                    in.read(buf.data(), std::streamsize(buf.size()));
+                    out.write(buf.data(), in.gcount());
+                    done += uint64_t(in.gcount());
+                    Say("Copying the disc image", Megabytes(done) + " of " + Megabytes(total), total ? double(done) / double(total) : -1);
+                    if (cancel) break;
+                }
+                if (!out || done != total) {
+                    out.close();
+                    fs::remove(to, ec);
+                    error = cancel ? "cancelled" : "Could not copy the disc image (is the drive full?)";
+                    return false;
+                }
+            }
+        } else if (!platform_.LinkFolder(assets, copy.path, error)) {
+            return false;
+        }
     }
     Remember("game", U8(copy.path));
     Remember("game_sha1", copy.sha1);
@@ -520,7 +537,7 @@ bool Builder::BuildPackage(std::string& error) {
     step = Step::Package;
     if (fs::exists(zip, ec)) {
         Log("package beside the launcher: " + U8(zip));
-        id = std::to_string(fs::file_size(zip, ec)) + " " + std::to_string(fs::last_write_time(zip, ec).time_since_epoch().count());
+        id = std::to_string(fs::file_size(zip, ec)) + " " + std::to_string(static_cast<long long>(fs::last_write_time(zip, ec).time_since_epoch().count()));
     } else if (!Timed("package download", [&] {
                    std::string tag = game_.version;
                    if (!IsReleaseVersion(tag)) {  // a dev launcher takes the newest release
