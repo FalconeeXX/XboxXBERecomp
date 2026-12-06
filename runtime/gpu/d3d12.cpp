@@ -5330,11 +5330,11 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     UINT64 bytes;
     dev_->GetCopyableFootprints(&rd, 0, 1, 0, &fp, &rows, &row_size, &bytes);
     constexpr uint64_t kSmallReadbackLimit = 256 * 1024;
-    const bool small = bytes <= kSmallReadbackLimit;
+    const bool is_small = bytes <= kSmallReadbackLimit;
     ComPtr<ID3D12Resource> temporary;
     ID3D12Resource* rb;
     // Flush waits for the copy, so consecutive synchronous read-backs can use the same buffer.
-    if (small && bytes <= small_readback_bytes_) {
+    if (is_small && bytes <= small_readback_bytes_) {
         rb = small_readback_.Get();
     } else {
         D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
@@ -5344,7 +5344,7 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
             return false;
         rb = temporary.Get();
         Name(rb, "read-back, %llu bytes (present %llu)", (unsigned long long)bytes, (unsigned long long)presents_);
-        if (small) {
+        if (is_small) {
             small_readback_ = std::move(temporary);
             small_readback_bytes_ = bytes;
         }

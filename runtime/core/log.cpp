@@ -138,7 +138,7 @@ void Write(Level lv, const char* fmt, ...) {
     char line[4352];
     int n = std::snprintf(line, sizeof(line), "[%s] [+%010.3fms] [T:%05lu] [%s] %s\n",
                           ts, elapsed_ms, tid, tags[int(lv)], msg);
-    n = std::min(n, int(sizeof(line)) - 1);
+    n = (std::min)(n, int(sizeof(line)) - 1);
     static const bool sync = [] {
         const char* e = std::getenv("XBE_LOG_SYNC");
         return e && *e == '1';
