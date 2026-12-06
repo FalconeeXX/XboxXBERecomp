@@ -175,7 +175,11 @@ bool Current(const Target& target) {
     fs::file_time_type built = fs::last_write_time(CodeDll(*target.image), ec);
     if (ec) return false;
     std::ifstream f(StampFile(*target.image));
-    if (!f) return built > fs::last_write_time(ExeDir() / (target.image->exe + L".exe"), ec);
+    if (!f) {
+        // Source-built installs ship the freshly linked DLL beside the exe without a compiler folder.
+        if (!fs::exists(CompilerDir(), ec)) return true;
+        return built >= fs::last_write_time(ExeDir() / (target.image->exe + L".exe"), ec);
+    }
     std::string line;
     return std::getline(f, line) && line == target.stamp;
 }
