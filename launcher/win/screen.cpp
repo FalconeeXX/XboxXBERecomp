@@ -230,11 +230,9 @@ void GamePage(App& app, void* window, ImFont* heading, const Status& st, const s
     ImGui::BeginDisabled(busy || !(built || app.builder->Legacy()) || !app.copy.ok);
     ImGui::PushFont(heading);
     if (Primary("Play", ImVec2(10 * em, 0))) {
-        std::string e;
-        if (!app.builder->Launch(e)) {
-            std::lock_guard l(app.lock);
-            app.error = e;
-        }
+        app.music_job = false;
+        app.update = false;
+        app.Start([&app](std::string& e) { return app.builder->SyncAndLaunch(e); }, "Game launched.");
     }
     ImGui::PopFont();
     ImGui::EndDisabled();

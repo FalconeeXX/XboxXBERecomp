@@ -77,6 +77,7 @@ public:
     bool UpdateAvailable(bool& available, std::string& error);
     std::string BuiltVersion() const;  // the launcher version the game in play was built by, empty if not known
     bool Launch(std::string& error);
+    bool SyncAndLaunch(std::string& error);
     uint64_t BuildFilesBytes() const;  // source\out, removable once built
     bool RemoveBuildFiles(std::string& error);
 

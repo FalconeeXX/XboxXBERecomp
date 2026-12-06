@@ -305,19 +305,14 @@ bool Builder::GetSource(std::string& error) {
     Say("Downloading the game's source");
     std::error_code ec;
     fs::path src = root_ / "source";
-    // a release launcher builds its own release (its tag), a dev launcher the branch's head
-    bool release = IsReleaseVersion(game_.version);
-    std::string ref = release ? game_.version : game_.branch;
+    // Source-build launcher always tracks the configured branch head (origin/main) so every
+    // fix pushed to the repository is picked up live without needing a new launcher release.
+    const std::string ref = game_.branch.empty() ? std::string("main") : game_.branch;
     if (fs::exists(src / ".git", ec)) {
-        if (release) {
-            std::string tag = "refs/tags/" + ref;
-            if (Git({"-C", U8(src), "fetch", "--progress", "--force", "origin", tag + ":" + tag}, nullptr, error) != 0)
-                return false;
-        } else if (Git({"-C", U8(src), "fetch", "--progress", "origin", ref}, nullptr, error) != 0) {
+        if (Git({"-C", U8(src), "fetch", "--progress", "origin", ref}, nullptr, error) != 0) {
             return false;
         }
-        // the launcher's own checkout: whatever it holds becomes the release, or the branch's head
-        if (Git({"-C", U8(src), "reset", "--hard", release ? ref : "origin/" + ref}, nullptr, error) != 0) return false;
+        if (Git({"-C", U8(src), "reset", "--hard", "origin/" + ref}, nullptr, error) != 0) return false;
     } else {
         fs::remove_all(src, ec);  // a clone that did not finish
         if (Git({"clone", "--progress", "--branch", ref, game_.repo, U8(src)}, nullptr, error) != 0) return false;
@@ -717,7 +712,7 @@ bool Builder::RemoveOldBuild(std::string& error) {
 
 bool Builder::UpdateAvailable(bool& available, std::string& error) {
     available = false;
-    if (IsReleaseVersion(game_.version)) {
+    if (Prebuilt() && IsReleaseVersion(game_.version)) {
         // a game built before versions were kept counts as older
         available = Built() && BuiltVersion() != game_.version;
         return true;
@@ -725,15 +720,38 @@ bool Builder::UpdateAvailable(bool& available, std::string& error) {
     fs::path src = root_ / "source";
     std::error_code ec;
     if (!fs::exists(src / ".git", ec)) return true;
+    const std::string branch = game_.branch.empty() ? std::string("main") : game_.branch;
     std::string head, remote;
-    if (Git({"-C", U8(src), "fetch", "origin", game_.branch}, nullptr, error) != 0) return false;
+    if (Git({"-C", U8(src), "fetch", "origin", branch}, nullptr, error) != 0) return false;
     if (Git({"-C", U8(src), "rev-parse", "HEAD"}, &head, error) != 0) return false;
-    if (Git({"-C", U8(src), "rev-parse", "origin/" + game_.branch}, &remote, error) != 0) return false;
+    if (Git({"-C", U8(src), "rev-parse", "origin/" + branch}, &remote, error) != 0) return false;
     available = head != remote;
     return true;
 }
 
 bool Builder::Launch(std::string& error) { return platform_.Start(GameExe(), PlayDir(), error); }
+
+bool Builder::SyncAndLaunch(std::string& error) {
+    if (Prebuilt()) return Launch(error);
+    std::error_code ec;
+    const fs::path src = root_ / "source";
+    if (fs::exists(src / ".git", ec)) {
+        cancel = false;
+        Say("Checking for updates", "Syncing latest fixes from GitHub...");
+        bool available = false;
+        std::string check_err;
+        if (!UpdateAvailable(available, check_err)) {
+            Log("live-sync: update check skipped (offline/error: " + check_err + "), launching current build");
+        } else if (available) {
+            Log("live-sync: new commits found on origin/" + game_.branch + " -> updating before Play");
+            if (!BuildAll(error)) return false;
+        } else {
+            Log("live-sync: already up to date with origin/" + game_.branch);
+        }
+    }
+    Say("Launching game", "", 1);
+    return Launch(error);
+}
 
 uint64_t Builder::BuildFilesBytes() const {
     uint64_t n = 0;
